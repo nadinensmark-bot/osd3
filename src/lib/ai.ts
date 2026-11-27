@@ -1,4 +1,5 @@
-import type { Answers, Generated } from "./types";
+import type { Answers, AnswersNovy, Generated } from "./types";
+import { OTAZKY_NOVY, SKALA_NOVY } from "./types";
 
 // Vstup pro generování (bez jména – AI dostane jen kód a pohlaví kvůli skloňování).
 export interface GenerateInput {
@@ -68,6 +69,83 @@ export function buildUserPrompt(input: GenerateInput): string {
   l.push("");
   l.push(`KATEGORIE, KTERÉ MÁ HODNOCENÍ OBSAHOVAT (přesně tyto nadpisy, v tomto pořadí):`);
   input.kategorie.forEach((k) => l.push(`- ${k}`));
+
+  if (input.minuleCile?.length) {
+    l.push("");
+    l.push("CÍLE Z MINULÉHO OBDOBÍ (zhodnoť jejich plnění):");
+    input.minuleCile.forEach((c) => l.push(`- ${c}`));
+  }
+  if (input.minuleKategorie?.length) {
+    l.push("");
+    l.push("MINULÉ HODNOCENÍ (NEOPISUJ ho, piš jinými slovy, zachyť vývoj):");
+    input.minuleKategorie.forEach((k) => l.push(`- ${k.nadpis}: ${k.text}`));
+  }
+  return l.join("\n");
+}
+
+// ================== NOVÝ oficiální formulář ==================
+
+export interface GenerateInputNovy {
+  obdobi: string;
+  pozice: string;
+  pohlavi: "zena" | "muz";
+  nastup: string;
+  answers: AnswersNovy;
+  minuleKategorie?: { nadpis: string; text: string }[];
+  minuleCile?: string[];
+  instrukce?: string;
+  predchoziVystup?: Generated;
+}
+
+export const SYSTEM_NOVY = `Jsi zkušená vrchní sestra / koordinátorka péče v českém ošetřovatelském domově pro seniory. Na základě oficiálního formuláře "Evaluace osobních výkonů zaměstnanců" píšeš hodnocení zaměstnance pro vedení (ředitelku).
+
+VSTUP: U každé oblasti máš DVĚ známky na škále 1 až 5, kde 1 = vynikající a 5 = nepřijatelný (POZOR, nižší číslo je lepší):
+- SEBEHODNOCENÍ: jak se ohodnotil sám zaměstnanec,
+- VEDOUCÍ: jak to vidí vedoucí.
+Tvůj úkol je napsat hodnocení z pohledu vedoucí, ale kde se sebehodnocení a pohled vedoucí výrazně liší (o 2 a více stupňů), stručně to zmiň (např. že se zaměstnanec vidí kritičtěji nebo naopak přehnaně pozitivně).
+
+STYL:
+- Česky, profesionálně, konkrétně, lidsky a oceňujícím tónem, ale upřímně. Kde je co zlepšit, napiš to konstruktivně.
+- Vycházej POUZE ze zadaných vstupů. Nic si nevymýšlej. Oblast s "nevyplněno" (0) vynech.
+- Nepoužívej dlouhé pomlčky. Místo nich čárku, dvojtečku nebo závorku.
+- Jméno osoby NEZNÁŠ. Místo jména piš token {{Jmeno}} na začátku věty a {{jmeno}} uvnitř věty. Nikdy nepiš "zaměstnanec" ani kód. Skloňuj podle pohlaví.
+
+CÍLE NA ZLEPŠENÍ: Z oblastí hodnocených 4 nebo 5 (u kterékoliv ze známek) udělej konkrétní, splnitelné cíle na zlepšení do příštího hodnocení. Když je všechno 1 až 3, navrhni cíle na udržení nebo rozvoj.
+
+NEOPISUJ minulé věty. Když se nic nezměnilo, napiš to stručně a jinými slovy, nebo zachyť vývoj.
+
+ODMĚNA: Navrhni, zda dát mimořádnou odměnu (true/false) a stručně zdůvodni. Částku neuváděj.
+
+Odpověz POUZE validním JSONem bez komentářů a bez markdown bloků, přesně v této struktuře:
+{
+  "souhrn": "1 až 2 věty celkového shrnutí výkonu",
+  "kategorie": [{"nadpis": "název oblasti", "text": "2 až 4 věty"}],
+  "zhodnoceniCilu": "zhodnocení plnění cílů z minula, nebo prázdný řetězec",
+  "cile": ["konkrétní cíl na zlepšení do příštího období", "..."],
+  "odmena": {"navrhnout": true, "zduvodneni": "1 až 2 věty"}
+}
+Pro "kategorie" shrň výkon do 3 až 5 smysluplných oblastí (např. Plnění úkolů a samostatnost, Spolupráce a přístup ke klientům, Odbornost a rozvoj, Spolehlivost), nekopíruj doslova všech 11 otázek.`;
+
+export function buildUserPromptNovy(input: GenerateInputNovy): string {
+  const a = input.answers;
+  const l: string[] = [];
+  l.push(`OBDOBÍ: ${input.obdobi}`);
+  l.push(`POZICE: ${input.pozice || "pečovatel/ka"}`);
+  l.push(`POHLAVÍ (pro skloňování): ${input.pohlavi === "muz" ? "muž" : "žena"}`);
+  if (input.nastup) l.push(`V DOMOVĚ: ${input.nastup}`);
+  l.push("");
+  l.push("HODNOCENÉ OBLASTI (škála 1 = vynikající ... 5 = nepřijatelný; 0 = nevyplněno):");
+  for (const o of OTAZKY_NOVY) {
+    const d = a.odpovedi[o.key] || { self: 0, vedouci: 0 };
+    if (d.self === 0 && d.vedouci === 0) continue; // nevyplněné vynech
+    const popis = (n: number) => `${n} (${SKALA_NOVY[n]})`;
+    l.push(`- ${o.plny}`);
+    l.push(`    sebehodnocení: ${popis(d.self)}; vedoucí: ${popis(d.vedouci)}`);
+  }
+  l.push("");
+  if (a.charakteristika.trim()) l.push(`CHARAKTERISTIKA (slovy od vedoucí): ${a.charakteristika.trim()}`);
+  l.push(`OPRÁVNĚNÉ STÍŽNOSTI: ${a.stiznosti ? "ANO" : "NE"}${a.stiznosti && a.stiznostiDetail.trim() ? " – " + a.stiznostiDetail.trim() : ""}`);
+  if (a.poznamky.trim()) l.push(`DALŠÍ POZNÁMKY VEDOUCÍ: ${a.poznamky.trim()}`);
 
   if (input.minuleCile?.length) {
     l.push("");

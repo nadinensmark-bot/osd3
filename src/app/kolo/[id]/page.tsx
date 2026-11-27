@@ -6,20 +6,25 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import AppShell from "@/components/AppShell";
 import EvalEditor from "@/components/EvalEditor";
+import EvalEditorNovy from "@/components/EvalEditorNovy";
 import {
   type Answers,
+  type AnswersNovy,
   type Employee,
   type Generated,
   type Settings,
+  type TypKola,
   DEFAULT_KATEGORIE,
   prazdneOdpovedi,
+  prazdneOdpovediNovy,
+  jeAnswersNovy,
 } from "@/lib/types";
 import { nactiJmena, type Jmeno } from "@/lib/names";
 
 interface EvalRow {
   id: string;
   employee_id: string;
-  answers: Answers;
+  answers: Answers | AnswersNovy;
   generated: Generated | null;
   reward_amount: string | null;
   status: "rozpracovano" | "hotovo";
@@ -33,11 +38,12 @@ export default function KoloDetail() {
   const [nacita, setNacita] = useState(true);
   const [uid, setUid] = useState("");
   const [obdobi, setObdobi] = useState("");
+  const [typKola, setTypKola] = useState<TypKola>("stary");
   const [settings, setSettings] = useState<Settings | null>(null);
   const [emps, setEmps] = useState<Employee[]>([]);
   const [jmena, setJmena] = useState<Record<string, Jmeno>>({});
   const [evalMap, setEvalMap] = useState<Record<string, EvalRow>>({});
-  const [prevMap, setPrevMap] = useState<Record<string, { generated: Generated | null; answers: Answers }>>({});
+  const [prevMap, setPrevMap] = useState<Record<string, { generated: Generated | null; answers: Answers | AnswersNovy }>>({});
   const [vybrany, setVybrany] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,6 +62,7 @@ export default function KoloDetail() {
         return;
       }
       setObdobi(round.obdobi);
+      setTypKola((round.typ as TypKola) || "stary");
 
       const { data: s } = await supabase.from("settings").select("*").eq("user_id", u.user.id).maybeSingle();
       setSettings(
@@ -74,17 +81,18 @@ export default function KoloDetail() {
       for (const ev of (evs as EvalRow[]) || []) m[ev.employee_id] = ev;
       setEvalMap(m);
 
-      // minulé kolo (nejbližší starší)
+      // minulé kolo stejného typu (nejbližší starší) kvůli předvyplnění a cílům
       const { data: prevRound } = await supabase
         .from("rounds")
         .select("id")
+        .eq("typ", round.typ || "stary")
         .lt("created_at", round.created_at)
         .order("created_at", { ascending: false })
         .limit(1)
         .maybeSingle();
       if (prevRound) {
         const { data: prevEvs } = await supabase.from("evaluations").select("employee_id, generated, answers").eq("round_id", prevRound.id);
-        const pm: Record<string, { generated: Generated | null; answers: Answers }> = {};
+        const pm: Record<string, { generated: Generated | null; answers: Answers | AnswersNovy }> = {};
         for (const pe of prevEvs || []) pm[pe.employee_id] = { generated: pe.generated, answers: pe.answers };
         setPrevMap(pm);
       }
@@ -175,7 +183,30 @@ export default function KoloDetail() {
 
           {/* EDITOR */}
           <div>
-            {emp && settings && (
+            {emp && settings && typKola === "novy" && (
+              <EvalEditorNovy
+                key={emp.id}
+                uid={uid}
+                roundId={roundId}
+                obdobi={obdobi}
+                settings={settings}
+                employee={emp}
+                evaluationId={evalMap[emp.id]?.id || null}
+                initAnswers={
+                  jeAnswersNovy(evalMap[emp.id]?.answers)
+                    ? (evalMap[emp.id]!.answers as AnswersNovy)
+                    : jeAnswersNovy(prevMap[emp.id]?.answers)
+                      ? (prevMap[emp.id]!.answers as AnswersNovy)
+                      : prazdneOdpovediNovy()
+                }
+                initGenerated={evalMap[emp.id]?.generated || null}
+                initReward={evalMap[emp.id]?.reward_amount || null}
+                minuleKategorie={prevMap[emp.id]?.generated?.kategorie}
+                minuleCile={prevMap[emp.id]?.generated?.cile}
+                onStav={(s) => onStav(emp.id, s)}
+              />
+            )}
+            {emp && settings && typKola !== "novy" && (
               <EvalEditor
                 key={emp.id}
                 uid={uid}
@@ -184,7 +215,13 @@ export default function KoloDetail() {
                 settings={settings}
                 employee={emp}
                 evaluationId={evalMap[emp.id]?.id || null}
-                initAnswers={evalMap[emp.id]?.answers || prevMap[emp.id]?.answers || prazdneOdpovedi()}
+                initAnswers={
+                  !jeAnswersNovy(evalMap[emp.id]?.answers) && evalMap[emp.id]?.answers
+                    ? (evalMap[emp.id]!.answers as Answers)
+                    : !jeAnswersNovy(prevMap[emp.id]?.answers) && prevMap[emp.id]?.answers
+                      ? (prevMap[emp.id]!.answers as Answers)
+                      : prazdneOdpovedi()
+                }
                 initGenerated={evalMap[emp.id]?.generated || null}
                 initReward={evalMap[emp.id]?.reward_amount || null}
                 minuleKategorie={prevMap[emp.id]?.generated?.kategorie}

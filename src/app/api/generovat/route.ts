@@ -3,10 +3,13 @@ import Anthropic from "@anthropic-ai/sdk";
 import { createClient } from "@/lib/supabase/server";
 import {
   SYSTEM,
+  SYSTEM_NOVY,
   buildUserPrompt,
+  buildUserPromptNovy,
   buildRevisedPrompt,
   parseGenerated,
   type GenerateInput,
+  type GenerateInputNovy,
 } from "@/lib/ai";
 
 export const runtime = "nodejs";
@@ -32,23 +35,28 @@ export async function POST(req: Request) {
     );
   }
 
-  let input: GenerateInput;
+  let body: (GenerateInput | GenerateInputNovy) & { typ?: "stary" | "novy"; instrukce?: string };
   try {
-    input = (await req.json()) as GenerateInput;
+    body = await req.json();
   } catch {
     return NextResponse.json({ error: "Neplatný vstup." }, { status: 400 });
   }
 
+  const jeNovy = body.typ === "novy";
+  const system = jeNovy ? SYSTEM_NOVY : SYSTEM;
+  const userPrompt = body.instrukce
+    ? buildRevisedPrompt(body as GenerateInput) // revize je stejná pro oba (pracuje nad hotovým JSON)
+    : jeNovy
+      ? buildUserPromptNovy(body as GenerateInputNovy)
+      : buildUserPrompt(body as GenerateInput);
+
   const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
-  const userPrompt = input.instrukce
-    ? buildRevisedPrompt(input)
-    : buildUserPrompt(input);
 
   try {
     const msg = await anthropic.messages.create({
       model: MODEL,
       max_tokens: 2000,
-      system: SYSTEM,
+      system,
       messages: [{ role: "user", content: userPrompt }],
     });
     const raw = msg.content

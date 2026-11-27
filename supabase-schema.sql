@@ -36,9 +36,12 @@ create table if not exists public.rounds (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users (id) on delete cascade,
   obdobi text not null,
+  typ text not null default 'stary', -- 'stary' = rychlý dotazník, 'novy' = Evaluace osobních výkonů
   created_at timestamptz not null default now()
 );
 create index if not exists rounds_user_idx on public.rounds (user_id);
+-- Pro existující databázi (kdyby tabulka už byla bez sloupce typ):
+alter table public.rounds add column if not exists typ text not null default 'stary';
 
 -- HODNOCENÍ JEDNOTLIVCŮ --------------------------------------
 create table if not exists public.evaluations (

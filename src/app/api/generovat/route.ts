@@ -55,7 +55,7 @@ export async function POST(req: Request) {
   try {
     const msg = await anthropic.messages.create({
       model: MODEL,
-      max_tokens: 2000,
+      max_tokens: 4000,
       system,
       messages: [{ role: "user", content: userPrompt }],
     });
@@ -63,8 +63,21 @@ export async function POST(req: Request) {
       .filter((b) => b.type === "text")
       .map((b) => (b as { text: string }).text)
       .join("");
-    const generated = parseGenerated(raw);
-    return NextResponse.json({ generated });
+    try {
+      const generated = parseGenerated(raw);
+      return NextResponse.json({ generated });
+    } catch {
+      // Nejčastěji useknutý text (dlouhá odpověď) nebo neplatný JSON od modelu.
+      const useknuto = msg.stop_reason === "max_tokens";
+      return NextResponse.json(
+        {
+          error: useknuto
+            ? "Odpověď byla moc dlouhá a usekla se. Zkus to prosím znovu, nebo zkrať poznámky."
+            : "Nepodařilo se zpracovat odpověď AI. Zkus to prosím znovu.",
+        },
+        { status: 502 },
+      );
+    }
   } catch (e) {
     const detail = e instanceof Error ? e.message : "neznámá chyba";
     return NextResponse.json(

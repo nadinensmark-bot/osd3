@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
   type AnswersNovy,
@@ -33,7 +33,6 @@ export default function EvalEditorNovy(props: Props) {
   const [answers, setAnswers] = useState<AnswersNovy>(props.initAnswers || prazdneOdpovediNovy());
   const [gen, setGen] = useState<Generated | null>(props.initGenerated);
   const [reward, setReward] = useState(props.initReward || "");
-  const [evalId, setEvalId] = useState(props.evaluationId);
   const [generuji, setGeneruji] = useState(false);
   const [chyba, setChyba] = useState("");
   const [instrukce, setInstrukce] = useState("");
@@ -41,6 +40,19 @@ export default function EvalEditorNovy(props: Props) {
 
   const j = jmeno(props.employee.id);
   const zobrazeniJmeno = j ? dosadJmeno("{{celeJmeno}}", j) : props.employee.kod;
+
+  // Refy drží vždy nejnovější stav i ID řádku, aby ukládání nepracovalo se zastaralou
+  // hodnotou (React stav se aktualizuje opožděně) a nevznikaly dva INSERTy najednou.
+  const evalIdRef = useRef<string | null>(props.evaluationId);
+  const answersRef = useRef(answers);
+  const genRef = useRef(gen);
+  const rewardRef = useRef(reward);
+  const savingRef = useRef(false);
+  const pendingRef = useRef(false);
+  const prvniRef = useRef(true);
+  answersRef.current = answers;
+  genRef.current = gen;
+  rewardRef.current = reward;
 
   function setOtazka(key: string, kdo: "self" | "vedouci", value: number) {
     setAnswers((a) => ({
@@ -52,28 +64,73 @@ export default function EvalEditorNovy(props: Props) {
     setAnswers((a) => ({ ...a, [k]: v }));
   }
 
-  async function ulozDB(patch: { answers?: AnswersNovy; generated?: Generated | null; reward_amount?: string; status?: string }) {
-    const base = {
-      user_id: props.uid,
-      round_id: props.roundId,
-      employee_id: props.employee.id,
-      updated_at: new Date().toISOString(),
-    };
-    if (evalId) {
-      await supabase.from("evaluations").update({ ...patch, updated_at: base.updated_at }).eq("id", evalId);
-    } else {
-      const { data } = await supabase
-        .from("evaluations")
-        .insert({ ...base, answers, generated: gen, reward_amount: reward, status: "rozpracovano", ...patch })
-        .select()
-        .single();
-      if (data) setEvalId(data.id);
+  // Uloží celý aktuální snapshot (odpovědi + vygenerovaný text + odměna).
+  // Serializováno přes savingRef, aby se dva zápisy nepřekryly a nevznikl duplicitní INSERT.
+  async function saveSnapshot(extra: { status?: string } = {}) {
+    if (savingRef.current) {
+      pendingRef.current = true;
+      return;
+    }
+    savingRef.current = true;
+    try {
+      const updated_at = new Date().toISOString();
+      const payload = {
+        answers: answersRef.current,
+        generated: genRef.current,
+        reward_amount: rewardRef.current,
+        ...extra,
+      };
+      if (evalIdRef.current) {
+        const { error } = await supabase
+          .from("evaluations")
+          .update({ ...payload, updated_at })
+          .eq("id", evalIdRef.current);
+        if (error) setChyba("Uložení selhalo: " + error.message);
+      } else {
+        const { data, error } = await supabase
+          .from("evaluations")
+          .insert({
+            user_id: props.uid,
+            round_id: props.roundId,
+            employee_id: props.employee.id,
+            status: "rozpracovano",
+            ...payload,
+            updated_at,
+          })
+          .select()
+          .single();
+        if (error) {
+          setChyba("Uložení selhalo: " + error.message);
+        } else if (data) {
+          evalIdRef.current = data.id;
+          props.onStav("rozpracovano");
+        }
+      }
+    } finally {
+      savingRef.current = false;
+      if (pendingRef.current) {
+        pendingRef.current = false;
+        void saveSnapshot();
+      }
     }
   }
 
+  // Automatické průběžné ukládání: cokoliv změníš (odpovědi, text, cíle, odměna)
+  // se po krátké pauze samo uloží, takže se nic neztratí ani při přepnutí člověka či reloadu.
+  useEffect(() => {
+    if (prvniRef.current) {
+      prvniRef.current = false;
+      return;
+    }
+    const t = setTimeout(() => {
+      void saveSnapshot();
+    }, 700);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answers, gen, reward]);
+
   async function ulozOdpovedi() {
-    await ulozDB({ answers, status: "rozpracovano" });
-    props.onStav("rozpracovano");
+    await saveSnapshot();
     setUlozeno(true);
     setTimeout(() => setUlozeno(false), 2000);
   }
@@ -101,9 +158,9 @@ export default function EvalEditorNovy(props: Props) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Chyba generování.");
+      genRef.current = data.generated;
       setGen(data.generated);
-      await ulozDB({ answers, generated: data.generated, status: "rozpracovano" });
-      props.onStav("rozpracovano");
+      await saveSnapshot();
       if (withInstrukce) setInstrukce("");
     } catch (e) {
       setChyba(e instanceof Error ? e.message : "Chyba.");
@@ -113,13 +170,13 @@ export default function EvalEditorNovy(props: Props) {
   }
 
   async function oznacHotovo() {
-    await ulozDB({ answers, generated: gen, reward_amount: reward, status: "hotovo" });
+    await saveSnapshot({ status: "hotovo" });
     props.onStav("hotovo");
   }
 
   async function stahni() {
     if (!gen) return;
-    await ulozDB({ reward_amount: reward });
+    await saveSnapshot();
     await exportDocx({
       generated: gen,
       jmeno: j,

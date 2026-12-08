@@ -14,6 +14,7 @@ export default function Zamestnanci() {
   const [nacita, setNacita] = useState(true);
   const [hromadne, setHromadne] = useState("");
   const [zobrazImport, setZobrazImport] = useState(false);
+  const [chyba, setChyba] = useState("");
 
   async function nacti() {
     const { data: u } = await supabase.auth.getUser();
@@ -34,39 +35,69 @@ export default function Zamestnanci() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function dalsiKod(existujici: Employee[]): string {
-    let n = 1;
-    const kody = new Set(existujici.map((e) => e.kod));
-    while (kody.has("ZAM" + n)) n++;
-    return "ZAM" + n;
+  // Nejvyšší použité číslo kódu napříč VŠEMI řádky (i neaktivními/odebranými),
+  // aby se kód nikdy neopakoval a nenarazil na unikátní index v databázi.
+  async function maxCisloKodu(): Promise<number> {
+    if (!uid) return 0;
+    const { data } = await supabase
+      .from("employees")
+      .select("kod")
+      .eq("user_id", uid);
+    let max = 0;
+    for (const r of (data as { kod: string }[]) || []) {
+      const m = /^ZAM(\d+)$/.exec(r.kod);
+      if (m) max = Math.max(max, parseInt(m[1], 10));
+    }
+    return max;
+  }
+
+  function odrolujDolu() {
+    setTimeout(() => {
+      window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+    }, 80);
   }
 
   async function pridej(pohlavi: Pohlavi = "zena") {
     if (!uid) return;
-    const kod = dalsiKod(emps);
-    const { data } = await supabase
+    setChyba("");
+    const kod = "ZAM" + ((await maxCisloKodu()) + 1);
+    const { data, error } = await supabase
       .from("employees")
       .insert({ user_id: uid, kod, pohlavi })
       .select()
       .single();
-    if (data) setEmps([...emps, data as Employee]);
+    if (error) {
+      setChyba("Nepodařilo se přidat zaměstnance: " + error.message);
+      return;
+    }
+    if (data) {
+      setEmps([...emps, data as Employee]);
+      odrolujDolu();
+    }
   }
 
   async function importuj() {
     if (!uid) return;
+    setChyba("");
     const radky = hromadne
       .split("\n")
       .map((r) => r.trim())
       .filter(Boolean);
+    let cislo = await maxCisloKodu(); // navyšujeme lokálně, vstup je sekvenční
     let aktualni = [...emps];
     const novaJmena = { ...jmena };
     for (const cele of radky) {
-      const kod = dalsiKod(aktualni);
-      const { data } = await supabase
+      cislo += 1;
+      const kod = "ZAM" + cislo;
+      const { data, error } = await supabase
         .from("employees")
         .insert({ user_id: uid, kod, pohlavi: "zena" })
         .select()
         .single();
+      if (error) {
+        setChyba("Část se nepodařila uložit: " + error.message);
+        break;
+      }
       if (data) {
         aktualni = [...aktualni, data as Employee];
         const krestni = cele.split(/\s+/)[0] || cele;
@@ -79,6 +110,7 @@ export default function Zamestnanci() {
     setJmena(novaJmena);
     setHromadne("");
     setZobrazImport(false);
+    odrolujDolu();
   }
 
   async function uprav(id: string, patch: Partial<Employee>) {
@@ -126,6 +158,15 @@ export default function Zamestnanci() {
         Jména vidíš jen ty, ukládají se do tohoto prohlížeče. Na server jde jen
         kód (ZAM1...).
       </p>
+
+      {chyba && (
+        <div
+          className="card"
+          style={{ marginBottom: 16, borderColor: "var(--bordo)", background: "#fcf5f5", color: "var(--bordo)" }}
+        >
+          {chyba}
+        </div>
+      )}
 
       {zobrazImport && (
         <div className="card" style={{ marginBottom: 20 }}>
